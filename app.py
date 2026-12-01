@@ -45,9 +45,11 @@ def inject_custom_css():
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Play:wght@400;700&display=swap');
 
+        /* Bakgrunn og generell tekst */
         .stApp { background: linear-gradient(135deg, #fdfbfb 0%, #f4f4f4 100%); }
         h1, h2, h3, h4, h5, h6 { color: #1f1f1f !important; font-family: 'Play', sans-serif; letter-spacing: -0.5px; }
 
+        /* Hovedtittel (Freidig-rød) */
         .main-title { 
             text-align: left; 
             font-size: 3rem; 
@@ -59,6 +61,7 @@ def inject_custom_css():
             padding-top: 1rem; 
         }
 
+        /* Freidig-gul understrek */
         .title-underline {
             height: 5px;
             width: 120px;
@@ -67,6 +70,7 @@ def inject_custom_css():
             border-radius: 3px;
         }
 
+        /* Hovedknapper (Rød med gul hover) */
         .stButton > button[kind="primary"] { 
             background: linear-gradient(90deg, #E3000F 0%, #C2000B 100%); 
             color: white; 
@@ -84,6 +88,7 @@ def inject_custom_css():
             border: 2px solid #FFD700;
         }
 
+        /* Sekundærknapper (Mørk med rød hover) */
         .stButton > button[kind="secondary"] { 
             border: 2px solid #1f1f1f; 
             color: #1f1f1f; 
@@ -101,6 +106,7 @@ def inject_custom_css():
             box-shadow: 0 4px 8px rgba(227, 0, 15, 0.1); 
         }
 
+        /* Datatabeller (Stilig skygge og gul toppkant) */
         .stDataFrame { 
             border: none !important; 
             border-radius: 10px; 
@@ -110,6 +116,7 @@ def inject_custom_css():
             border-top: 4px solid #FFD700 !important; 
         }
 
+        /* Expander / Trekkspill-menyer (Med rød kant til venstre) */
         .streamlit-expanderHeader { 
             font-size: 1.1rem; 
             font-family: 'Play', sans-serif; 
@@ -225,8 +232,10 @@ def init_db(conn):
 
 
 def load_data(conn):
-    return execute_query_to_df("SELECT * FROM kamper WHERE (aktiv = TRUE OR aktiv IS NULL) ORDER BY dato ASC, tid ASC",
-                               conn)
+    return execute_query_to_df(
+        "SELECT * FROM kamper WHERE (aktiv = TRUE OR aktiv IS NULL) ORDER BY dato ASC, tid ASC",
+        conn
+    )
 
 
 def sync_referees_to_db(db_df, conn, filepath='dommere.xlsx'):
@@ -268,8 +277,7 @@ def sync_referees_to_db(db_df, conn, filepath='dommere.xlsx'):
             if col in db_df.columns:
                 for navn in db_df[col].dropna().tolist():
                     navn_clean = str(navn).strip()
-                    if navn_clean and navn_clean.lower() not in ['nan', 'none',
-                                                                 'nat'] and navn_clean not in dommer_info:
+                    if navn_clean and navn_clean.lower() not in ['nan', 'none', 'nat'] and navn_clean not in dommer_info:
                         dommer_info[navn_clean] = ("", "", False)
     c = conn.cursor()
     for navn, info in dommer_info.items():
@@ -308,7 +316,8 @@ def get_match_count(conn, dommer_navn):
 
 def get_age_from_turnering(turnering_str):
     match = re.search(r'(\d{1,2})', str(turnering_str))
-    if match: return int(match.group(1))
+    if match:
+        return int(match.group(1))
     return None
 
 
@@ -532,8 +541,7 @@ if not st.session_state.logged_in:
                                 mine_lag = [l.strip() for l in lag_string.split("|")] if pd.notna(
                                     lag_string) and lag_string else []
 
-                                reg_siste = "dommer_ansvar"
-                                registrer_siste_innlogging(conn, reg_siste, valgt_navn)
+                                registrer_siste_innlogging(conn, "dommer_ansvar", valgt_navn)
 
                                 st.session_state.logged_in = True
                                 st.session_state.user_role = "lagleder"
@@ -658,6 +666,7 @@ else:
 
 user_role = st.session_state.user_role
 
+# Hovedtittel og den Freidig-gule streken under
 st.markdown('''
     <h1 class="main-title">Dommerberamming Freidig Håndball DBH og D1</h1>
     <div class="title-underline"></div>
@@ -766,12 +775,10 @@ if user_role == "dommer":
             'Dato', 'Tid', 'Bane', 'Turnering', 'Hjemmelag', 'Bortelag', 'Dommer 1', 'Dommer 2', 'Observatør'
         ])
 
-
         def finn_makker(row):
             if row['Dommer 1'] == st.session_state.user_name:
                 return row['Dommer 2'] if row['Dommer 2'] else "Ikke satt"
             return row['Dommer 1'] if row['Dommer 1'] else "Ikke satt"
-
 
         df_mine['Makker'] = df_mine.apply(finn_makker, axis=1)
         df_mine['Observatør'] = df_mine['Observatør'].apply(lambda x: x if x else "Ingen")
@@ -997,16 +1004,16 @@ if user_role == "admin":
                                str(col).strip().lower() in [a.lower() for a in aliases]}
                 df_final = df_import.rename(columns=rename_dict)[
                     [col for col in df_import.rename(columns=rename_dict).columns if col in EXCEL_ALIASES.keys()]]
-                if 'dato' in df_final.columns: df_final['dato'] = pd.to_datetime(df_final['dato'],
-                                                                                 errors='coerce').dt.strftime(
-                    '%Y-%m-%d')
-                if 'tid' in df_final.columns: df_final['tid'] = df_final['tid'].astype(str).str[:5]
-                if 'kampnr' in df_final.columns: df_final['kampnr'] = df_final['kampnr'].astype(str).str.replace(".0",
-                                                                                                                 "",
-                                                                                                                 regex=False)
+                if 'dato' in df_final.columns:
+                    df_final['dato'] = pd.to_datetime(df_final['dato'], errors='coerce').dt.strftime('%Y-%m-%d')
+                if 'tid' in df_final.columns:
+                    df_final['tid'] = df_final['tid'].astype(str).str[:5]
+                if 'kampnr' in df_final.columns:
+                    df_final['kampnr'] = df_final['kampnr'].astype(str).str.replace(".0", "", regex=False)
 
-                if 'turnering' in df_final.columns: df_final['turnering'] = df_final['turnering'].astype(str).apply(
-                    lambda x: x.split(',')[0].strip())
+                # Klipper bort alt etter første komma
+                if 'turnering' in df_final.columns:
+                    df_final['turnering'] = df_final['turnering'].astype(str).apply(lambda x: x.split(',')[0].strip())
 
                 df_final = df_final.fillna('')
 
@@ -1026,7 +1033,8 @@ if user_role == "admin":
 
                 for _, row in df_final.iterrows():
                     knr = str(row.get('kampnr', '')).strip()
-                    if not knr: continue
+                    if not knr:
+                        continue
 
                     c.execute("SELECT dato, tid, bane, status FROM kamper WHERE kampnr=%s", (knr,))
                     eksisterende = c.fetchone()
@@ -1048,7 +1056,7 @@ if user_role == "admin":
                                          arrangor=%s,
                                          turnering=%s,
                                          status=%s,
-                                         aktiv= TRUE
+                                         aktiv=TRUE
                                      WHERE kampnr = %s''',
                                   (row.get('runde'), ny_dato, ny_tid, row.get('hjemmelag'), row.get('bortelag'),
                                    ny_bane, row.get('arrangor'), row.get('turnering'), ny_status, knr))
@@ -1174,6 +1182,7 @@ c = conn.cursor()
 if user_role == "lagleder":
     st.subheader(f"Lagleder Dashboard: {st.session_state.user_name}")
 
+    # 1. SELVBETJENING TOGGLE
     c.execute("SELECT selvbetjening FROM dommer_ansvar WHERE navn=%s", (st.session_state.user_name,))
     sb_status = c.fetchone()
     current_sb = bool(sb_status[0]) if sb_status else True
@@ -1264,9 +1273,11 @@ if not view_df.empty:
         onsker_dict.setdefault(knr, []).append(formatert_navn)
 
     view_df['Interesserte dommere'] = view_df['kampnr'].map(lambda x: onsker_dict.get(x, []))
-    if 'laast' not in view_df.columns: view_df['laast'] = False
+    if 'laast' not in view_df.columns:
+        view_df['laast'] = False
     view_df['laast'] = view_df['laast'].astype(bool)
-    if 'status' not in view_df.columns: view_df['status'] = ''
+    if 'status' not in view_df.columns:
+        view_df['status'] = ''
 
     aktiv_dommer_liste = get_active_referees_list(conn)
     aktiv_observator_liste = get_active_observers_list(conn)
@@ -1355,8 +1366,8 @@ if not view_df.empty:
     with col_export:
         if user_role == "admin":
             buffer = io.BytesIO()
-            with pd.ExcelWriter(buffer, engine='openpyxl') as writer: df_all.to_excel(writer, index=False,
-                                                                                      sheet_name='Kamper')
+            with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+                df_all.to_excel(writer, index=False, sheet_name='Kamper')
             st.download_button(label="⬇️ Eksporter hele databasen til Excel", data=buffer.getvalue(),
                                file_name=f"dommeroppsett_eksport_{date.today().strftime('%Y%m%d')}.xlsx",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
