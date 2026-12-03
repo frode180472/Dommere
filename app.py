@@ -980,7 +980,7 @@ if user_role == "admin":
             st.caption("Valgte mottakere: " + ", ".join([f"{n} ({e})" for e, n in mottakere_valgt]))
             epost_emne = st.text_input("E-post emne", value="Viktig melding fra Dommerberamming Freidig Håndball")
             epost_innhold = st.text_area("Meldingstekst",
-                                         value="Hei!\n\nHusk å gå inn på https://dommere.streamlit.app og sjekke dine kamper.\n\nMed vennlig hilsen\nAdministrator",
+                                         value="Hei!\n\nHusk å gå inn på https://dommere.onrender.com og sjekke dine kamper.\n\nMed vennlig hilsen\nAdministrator",
                                          height=150)
 
             if st.button("🚀 Send e-post til valgte brukere nå", type="primary"):
