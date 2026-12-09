@@ -43,11 +43,10 @@ OBSERVATOR_PASSORD = st.secrets["passwords"].get("observator", DOMMER_PASSORD)
 def inject_custom_css():
     st.markdown("""
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Play:wght@400;700&display=swap');
-
+        
         /* Bakgrunn og generell tekst */
         .stApp { background: linear-gradient(135deg, #fdfbfb 0%, #f4f4f4 100%); }
-        h1, h2, h3, h4, h5, h6 { color: #1f1f1f !important; font-family: 'Play', sans-serif; letter-spacing: -0.5px; }
+        h1, h2, h3, h4, h5, h6 { color: #1f1f1f !important; font-family: sans-serif; letter-spacing: -0.5px; }
 
         /* Hovedtittel (Freidig-rød) */
         .main-title { 
@@ -119,7 +118,7 @@ def inject_custom_css():
         /* Expander / Trekkspill-menyer (Med rød kant til venstre) */
         .streamlit-expanderHeader { 
             font-size: 1.1rem; 
-            font-family: 'Play', sans-serif; 
+            font-family: sans-serif; 
             font-weight: 700; 
             color: #1f1f1f; 
             border-radius: 8px; 
@@ -231,7 +230,8 @@ def init_db(conn):
     c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS kan_vaere_observator BOOLEAN DEFAULT FALSE")
 
 
-def load_data(conn):
+@st.cache_data(ttl=300)
+def load_data(_conn):
     return execute_query_to_df(
         "SELECT * FROM kamper WHERE (aktiv = TRUE OR aktiv IS NULL) ORDER BY dato ASC, tid ASC",
         conn
@@ -296,14 +296,16 @@ def sync_referees_to_db(db_df, conn, filepath='dommere.xlsx'):
                   """, (navn, dtype, epost, er_obs))
 
 
-def get_active_referees_list(conn):
-    c = conn.cursor()
+@st.cache_data(ttl=300)
+def get_active_referees_list(_conn):
+    c = _conn.cursor()
     c.execute("SELECT navn FROM dommer_status WHERE aktiv=TRUE ORDER BY navn")
     return [""] + [row[0] for row in c.fetchall()]
 
 
-def get_active_observers_list(conn):
-    c = conn.cursor()
+@st.cache_data(ttl=300)
+def get_active_observers_list(_conn):
+    c = _conn.cursor()
     c.execute("SELECT navn FROM dommer_status WHERE aktiv=TRUE AND kan_vaere_observator=TRUE ORDER BY navn")
     return [""] + [row[0] for row in c.fetchall()]
 
@@ -472,7 +474,11 @@ if not df_all.empty:
     turneringer = df_all['turnering'].dropna().unique().tolist()
     turnering_liste = sorted(list(set(turneringer)))
 
-df_ansvarlige = execute_query_to_df("SELECT * FROM dommer_ansvar ORDER BY navn", conn)
+@st.cache_data(ttl=300)
+def load_ansvarlige(_conn):
+    return execute_query_to_df("SELECT * FROM dommer_ansvar ORDER BY navn", _conn)
+
+df_ansvarlige = load_ansvarlige(conn)
 ansvarlig_navn_liste = df_ansvarlige['navn'].tolist() if not df_ansvarlige.empty else []
 
 if 'logged_in' not in st.session_state:
@@ -497,6 +503,7 @@ if not st.session_state.logged_in:
             if pwd.strip() == ADMIN_PASSORD:
                 st.session_state.logged_in = True
                 st.session_state.user_role = "admin"
+                st.cache_data.clear()
                 st.rerun()
             else:
                 st.sidebar.error("Feil passord!")
@@ -548,6 +555,7 @@ if not st.session_state.logged_in:
                                 st.session_state.user_name = valgt_navn
                                 st.session_state.user_teams = mine_lag
                                 st.session_state.venter_paa_kode = False
+                                st.cache_data.clear()
                                 st.rerun()
                             else:
                                 st.sidebar.error(meld)
@@ -565,6 +573,7 @@ if not st.session_state.logged_in:
                         st.session_state.user_role = "lagleder"
                         st.session_state.user_name = valgt_navn
                         st.session_state.user_teams = mine_lag
+                        st.cache_data.clear()
                         st.rerun()
                     else:
                         st.sidebar.error("Feil passord eller manglende navn!")
@@ -613,6 +622,7 @@ if not st.session_state.logged_in:
                                 st.session_state.user_name = valgt_dommer
                                 st.session_state.user_teams = []
                                 st.session_state.venter_paa_kode = False
+                                st.cache_data.clear()
                                 st.rerun()
                             else:
                                 st.sidebar.error(meld)
@@ -626,6 +636,7 @@ if not st.session_state.logged_in:
                         st.session_state.user_role = "dommer"
                         st.session_state.user_name = valgt_dommer
                         st.session_state.user_teams = []
+                        st.cache_data.clear()
                         st.rerun()
                     else:
                         st.sidebar.error("Feil passord eller manglende navn!")
@@ -647,6 +658,7 @@ if not st.session_state.logged_in:
                     st.session_state.user_role = "observator"
                     st.session_state.user_name = valgt_observator
                     st.session_state.user_teams = []
+                    st.cache_data.clear()
                     st.rerun()
                 else:
                     st.sidebar.error("Feil passord eller manglende navn!")
@@ -662,6 +674,7 @@ else:
         st.session_state.user_name = None
         st.session_state.user_teams = []
         st.session_state.venter_paa_kode = False
+        st.cache_data.clear()
         st.rerun()
 
 user_role = st.session_state.user_role
@@ -723,6 +736,7 @@ if user_role == "observator":
 
         if endret_antall > 0:
             st.success(f"Oppdatert observatør på {endret_antall} kamp(er)!")
+            st.cache_data.clear()
             st.rerun()
         else:
             st.info("Ingen endringer å lagre.")
@@ -930,6 +944,7 @@ if user_role == "admin":
                             "UPDATE dommer_ansvar SET epost=%s, epost_aktivert=%s, motta_varsler=%s WHERE navn=%s",
                             (row['epost'], bool(row['epost_aktivert']), bool(row['motta_varsler']), row['navn']))
                     st.success("Oppdatert!")
+                    st.cache_data.clear()
                     st.rerun()
 
                 for _, r in edited_ansvar[edited_ansvar['Velg'] == True].iterrows():
@@ -967,6 +982,7 @@ if user_role == "admin":
                             "UPDATE dommer_status SET epost=%s, epost_aktivert=%s, motta_varsler=%s WHERE navn=%s",
                             (row['epost'], bool(row['epost_aktivert']), bool(row['motta_varsler']), row['navn']))
                     st.success("Oppdatert!")
+                    st.cache_data.clear()
                     st.rerun()
 
                 for _, r in edited_dommer_stat[edited_dommer_stat['Velg'] == True].iterrows():
@@ -1085,6 +1101,7 @@ if user_role == "admin":
                 sync_referees_to_db(df_all, conn, temp_filename)
                 os.remove(temp_filename)
                 st.success("Suksess! Dommerregisteret ble oppdatert.")
+                st.cache_data.clear()
                 st.rerun()
             except Exception as e:
                 st.error(f"Feil ved import av dommere: {e}")
@@ -1114,6 +1131,7 @@ if user_role == "admin":
                 c.execute("UPDATE dommer_status SET aktiv=%s, kan_vaere_observator=%s WHERE navn=%s",
                           (bool(row['aktiv']), bool(row['kan_vaere_observator']), row['navn']))
             st.success("Status oppdatert!")
+            st.cache_data.clear()
             st.rerun()
 
     st.divider()
@@ -1154,6 +1172,7 @@ if user_role == "admin":
                                      WHERE navn = %s''', (epost_som_brukes, ny_tlf_val, lag_str, ny_navn))
 
                     st.success(f"Oppdatert ansvar for {ny_navn}!")
+                    st.cache_data.clear()
                     st.rerun()
                 else:
                     st.warning("Du må fylle inn navn og velge minst ett årskull.")
@@ -1171,6 +1190,7 @@ if user_role == "admin":
                     c.execute("UPDATE dommer_ansvar SET epost=%s, telefon=%s WHERE navn=%s",
                               (row['epost'], row['telefon'], row['navn']))
                 st.success("Kontaktliste oppdatert.")
+                st.cache_data.clear()
                 st.rerun()
 
 # ==========================================
@@ -1206,6 +1226,7 @@ if user_role == "lagleder":
             if st.button(f"Godkjenn {kand} for 11-årskamper", key=kand):
                 c.execute("INSERT INTO godkjente_opprykk (dommer_navn) VALUES (%s)", (kand,))
                 st.success(f"{kand} er nå godkjent!")
+                st.cache_data.clear()
                 st.rerun()
     st.divider()
 
@@ -1353,6 +1374,7 @@ if not view_df.empty:
 
             if endret_antall > 0:
                 st.success(f"Oppdatert {endret_antall} kamp(er)!")
+                st.cache_data.clear()
                 st.rerun()
             else:
                 st.info("Ingen endringer å lagre.")
@@ -1361,6 +1383,7 @@ if not view_df.empty:
         if st.button("Fjern 'Ny/Endret'-varsler", type="secondary"):
             for kampnr in view_df['kampnr']:
                 c.execute("UPDATE kamper SET status='' WHERE kampnr=%s", (kampnr,))
+            st.cache_data.clear()
             st.rerun()
 
     with col_export:
