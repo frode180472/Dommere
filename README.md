@@ -1,28 +1,31 @@
 # 🟨 Dommerberamming Freidig Håndball
 
-En Streamlit-basert webapplikasjon bygget for Freidig Håndball (DBH og D1) for å forenkle og automatisere prosessen med dommerberamming. Applikasjonen lar administratorer importere kamper fra MinIdrett, mens dommere selv kan melde interesse for ledige kamper basert på deres nivå og erfaring.
+En Streamlit-basert webapplikasjon bygget for Freidig Håndball (DBH og D1) for å forenkle og automatisere prosessen med dommerberamming. Applikasjonen lar administratorer og lagledere beramme kamper, mens dommere og observatører kan melde interesse og administrere sine oppdrag.
 
 ## 🌟 Nøkkelfunksjoner
 
-Applikasjonen har rollebasert tilgangskontroll med tre hovedvisninger:
+Applikasjonen har rollebasert tilgangskontroll med fire hovedvisninger:
 
 ### 1. Administrator (`admin`)
-
 * **Import/Eksport:** Last opp kampoppsett og dommerregister direkte fra Excel-filer (MinIdrett-eksport). Appen oppdaterer kun endringer (f.eks. flyttede kamper) og bevarer eksisterende beramming.
-* **Dommerhåndtering:** Aktiver/deaktiver dommere, og administrer dommerkontakter (lagledere).
-* **Full oversikt:** Beram dommere på tvers av alle årskull, merk kamper som "Låst i TA", og hold oversikt over dommerstatistikk.
-* **Kommunikasjon:** Send automatiserte velkomst-e-poster til nye lagledere med innloggingsdetaljer.
-* **PDF-generering:** Lag og last ned skreddersydde, utskriftsvennlige PDF-rapporter (med Freidig-profil) av dommeroppsettet.
+* **Full oversikt:** Beram dommere og observatører på tvers av alle årskull, merk kamper som "Låst i TA", og hold oversikt over dommerstatistikk.
+* **Krevende kamper & Observatører:** Merk eller filtrer ut krevende kamper, og sikre at observatører og erfarne dommere prioriteres der behovet er størst.
+* **Brukeradministrasjon & E-post:** Aktiver/deaktiver dommere, administrer dommerkontakter, og send felles e-postvarsler.
+* **Eksport til Excel:** Komplett eksport av databasen til Excel for videre bearbeiding.
 
 ### 2. Dommerkontakt / Lagleder (`lagleder`)
-
 * **Årskull-fokus:** Får kun opp kamper for de lagene/årskullene de har fått tildelt ansvar for.
-* **Selvbetjening:** Kan skru av og på muligheten for at dommere kan melde interesse for sine kamper.
+* **Selvbetjening:** Kan styre om dommere kan melde interesse for sine kamper.
+* **Krevende kamper:** Kan flagge kamper som krever litt ekstra erfaring av dommerne med merknad til dommer/observatør.
 * **Godkjenning (Opprykk):** Får automatisk varsel når en Nivå 11-dommer har dømt 10 kamper, og kan godkjenne dem for å dømme eldre klasser.
 
-### 3. Dommer (`dommer`)
+### 3. Observatør (`observator`)
+* **Veiledningsoversikt:** Se hvilke kamper som trenger observatør, med spesiell prioritering av krevende kamper.
+* **Meld deg på:** Skriv deg på som observatør på ledige kamper for å veilede unge dommere.
 
-* **Selvbetjening:** Logg inn og se ledige kamper som matcher dommerens godkjente nivå (f.eks. Nivå 11, Nivå 9).
+### 4. Dommer (`dommer`)
+* **Personlig oversikt:** Se kommende tildelte kamper, hvem du dømmer sammen med (makker), og om det er satt opp observatør på kampen.
+* **Selvbetjening:** Se ledige kamper som matcher dommerens godkjente nivå. Tydelig merking av kamper som har observatør eller som er markert som krevende.
 * **Meld interesse:** Velg hvilke kamper som passer. Systemet viser disse ønskene direkte i berammingstabellen til admin/lagleder.
 
 ---
@@ -32,7 +35,6 @@ Applikasjonen har rollebasert tilgangskontroll med tre hovedvisninger:
 * **Frontend:** [Streamlit](https://streamlit.io/) (Python)
 * **Database:** PostgreSQL via [Supabase](https://supabase.com/) (`psycopg2`)
 * **Datahåndtering:** `pandas`, `openpyxl`
-* **PDF-generering:** `weasyprint`
 * **E-post:** `smtplib` (Innebygd Python-bibliotek)
 
 ### Nødvendige Python-pakker (`requirements.txt`)
@@ -40,10 +42,8 @@ Applikasjonen har rollebasert tilgangskontroll med tre hovedvisninger:
 ```text
 streamlit
 pandas
-psycopg2-binary
-weasyprint
 openpyxl
-
+psycopg2-binary
 ```
 
 ---
@@ -56,19 +56,16 @@ openpyxl
 git clone <din-repo-url>
 cd Dommere
 pip install -r requirements.txt
-
 ```
 
 **2. Konfigurer Secrets:**
-Opprett en fil kalt `secrets.toml` inne i en `.streamlit/`-mappe i rotkatalogen. Denne må inneholde databasetilkobling, passord og e-postinnstillinger:
+Opprett en fil kalt `secrets.toml` inne i en `.streamlit/`-mappe i rotkatalogen. Denne må inneholde databasetilkobling, innloggingsparametre og e-postinnstillinger:
 
 ```toml
 # .streamlit/secrets.toml
 
 [passwords]
-admin = "admin123"
-lagleder = "dommer123"
-dommer = "fløyte"
+admin = "ditt-sikre-adminpassord"
 
 [supabase]
 db_url = "postgresql://bruker:passord@db.supabase.co:5432/postgres"
@@ -79,27 +76,26 @@ smtp_port = 587
 smtp_user = "din.epost@gmail.com"
 smtp_password = "app-spesifikt-passord"
 admin_epost = "admin.epost@freidig.no"
-
 ```
 
 **3. Kjør applikasjonen lokalt:**
 
 ```bash
-streamlit run app_2.py
-
+streamlit run app.py
 ```
 
 ---
 
 ## 🗄 Databasestruktur (PostgreSQL)
 
-Appen genererer og vedlikeholder følgende tabeller automatisk ved første oppstart:
+Appen genererer og vedlikeholder følgende tabeller automatisk ved oppstart:
 
-* `kamper`: Lagrer alle kampdetaljer (kampnr, lag, tid, bane, tildelte dommere, status).
-* `dommer_status`: Register over alle dommere, deres aktive status og dommernivå.
+* `kamper`: Lagrer alle kampdetaljer (kampnr, lag, tid, bane, tildelte dommere, observatør, krevende-flagg, status).
+* `dommer_status`: Register over alle dommere og observatører, kontaktinfo, innloggingsstatus og dommernivå.
 * `dommer_ansvar`: Håndterer lagledere/dommerkontakter og hvilke årskull de styrer.
 * `dommer_onsker`: Koblingstabell for dommere som har meldt interesse for spesifikke kamper.
 * `godkjente_opprykk`: Holder oversikt over Nivå 11-dommere som er godkjent for å dømme eldre klasser.
+* `engangskoder`: Sikker lagring av tidsbegrensede 6-sifrede engangskoder (OTP) for innlogging.
 
 ---
 

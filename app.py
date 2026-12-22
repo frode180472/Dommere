@@ -3,6 +3,8 @@ import io
 import re
 import math
 import random
+import secrets
+import hashlib
 import psycopg2
 import pandas as pd
 import streamlit as st
@@ -35,6 +37,7 @@ ADMIN_PASSORD = st.secrets["passwords"]["admin"]
 LAGLEDER_PASSORD = st.secrets["passwords"]["lagleder"]
 DOMMER_PASSORD = st.secrets["passwords"]["dommer"]
 OBSERVATOR_PASSORD = st.secrets["passwords"].get("observator", DOMMER_PASSORD)
+ADMIN_EPOST = st.secrets.get("email", {}).get("admin_epost", "")
 
 
 # ==========================================
@@ -132,6 +135,7 @@ def inject_custom_css():
 
 
 # ==========================================
+# ==========================================
 # 3. DATABASE SETUP & HJELPEFUNKSJONER
 # ==========================================
 @st.cache_resource(ttl=600)
@@ -142,99 +146,138 @@ def init_connection():
 
 
 def get_db_connection():
-    conn = init_connection()
-    if conn.closed != 0:
+    try:
+        conn = init_connection()
+        if conn.closed != 0:
+            raise psycopg2.OperationalError("Tilkobling er lukket.")
+        with conn.cursor() as c:
+            c.execute("SELECT 1;")
+        return conn
+    except Exception:
         st.cache_resource.clear()
         conn = init_connection()
-    return conn
+        return conn
 
 
 def execute_query_to_df(query, conn, params=None):
-    c = conn.cursor()
-    c.execute(query, params)
-    cols = [desc[0] for desc in c.description]
-    return pd.DataFrame(c.fetchall(), columns=cols)
+    try:
+        with conn.cursor() as c:
+            c.execute(query, params)
+            if c.description:
+                cols = [desc[0] for desc in c.description]
+                return pd.DataFrame(c.fetchall(), columns=cols)
+            return pd.DataFrame()
+    except (psycopg2.OperationalError, psycopg2.DatabaseError):
+        fresh_conn = get_db_connection()
+        with fresh_conn.cursor() as c:
+            c.execute(query, params)
+            if c.description:
+                cols = [desc[0] for desc in c.description]
+                return pd.DataFrame(c.fetchall(), columns=cols)
+            return pd.DataFrame()
 
 
 def init_db(conn):
-    c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS kamper
-                 (
-                     kampnr     TEXT PRIMARY KEY,
-                     runde      TEXT,
-                     dato       TEXT,
-                     tid        TEXT,
-                     hjemmelag  TEXT,
-                     bortelag   TEXT,
-                     bane       TEXT,
-                     arrangor   TEXT,
-                     dommer_1   TEXT,
-                     dommer_2   TEXT,
-                     observator TEXT,
-                     turnering  TEXT,
-                     laast      BOOLEAN DEFAULT FALSE,
-                     status     TEXT    DEFAULT ''
-                 )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS dommer_status
-                 (
-                     navn        TEXT PRIMARY KEY,
-                     aktiv       BOOLEAN,
-                     type_dommer TEXT
-                 )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS dommer_ansvar
-                 (
-                     navn          TEXT PRIMARY KEY,
-                     epost         TEXT,
-                     telefon       TEXT,
-                     lag_liste     TEXT,
-                     selvbetjening BOOLEAN DEFAULT TRUE
-                 )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS dommer_onsker
-                 (
-                     kampnr      TEXT,
-                     dommer_navn TEXT,
-                     UNIQUE (kampnr, dommer_navn)
-                 )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS godkjente_opprykk
-                 (
-                     dommer_navn TEXT PRIMARY KEY
-                 )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS engangskoder
-                 (
-                     epost   TEXT PRIMARY KEY,
-                     kode    TEXT,
-                     utloper TIMESTAMP
-                 )''')
+    with conn.cursor() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS kamper
+                     (
+                         kampnr           TEXT PRIMARY KEY,
+                         runde            TEXT,
+                         dato             TEXT,
+                         tid              TEXT,
+                         hjemmelag        TEXT,
+                         bortelag         TEXT,
+                         bane             TEXT,
+                         arrangor         TEXT,
+                         dommer_1         TEXT,
+                         dommer_2         TEXT,
+                         observator       TEXT,
+                         turnering        TEXT,
+                         laast            BOOLEAN DEFAULT FALSE,
+                         status           TEXT    DEFAULT '',
+                         aktiv            BOOLEAN DEFAULT TRUE,
+                         krever_ekstra    BOOLEAN DEFAULT FALSE,
+                         krevende_merknad TEXT    DEFAULT ''
+                     )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS dommer_status
+                     (
+                         navn                 TEXT PRIMARY KEY,
+                         aktiv                BOOLEAN DEFAULT TRUE,
+                         type_dommer          TEXT DEFAULT '',
+                         epost                TEXT DEFAULT '',
+                         siste_innlogging     TIMESTAMP,
+                         antall_innlogginger  INT DEFAULT 0,
+                         epost_aktivert       BOOLEAN DEFAULT FALSE,
+                         epost_bekreftet      BOOLEAN DEFAULT FALSE,
+                         motta_varsler        BOOLEAN DEFAULT TRUE,
+                         kan_vaere_observator BOOLEAN DEFAULT FALSE
+                     )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS dommer_ansvar
+                     (
+                         navn                 TEXT PRIMARY KEY,
+                         epost                TEXT DEFAULT '',
+                         telefon              TEXT DEFAULT '',
+                         lag_liste            TEXT DEFAULT '',
+                         selvbetjening        BOOLEAN DEFAULT TRUE,
+                         siste_innlogging     TIMESTAMP,
+                         antall_innlogginger  INT DEFAULT 0,
+                         epost_aktivert       BOOLEAN DEFAULT FALSE,
+                         epost_bekreftet      BOOLEAN DEFAULT FALSE,
+                         motta_varsler        BOOLEAN DEFAULT TRUE
+                     )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS dommer_onsker
+                     (
+                         kampnr      TEXT,
+                         dommer_navn TEXT,
+                         UNIQUE (kampnr, dommer_navn)
+                     )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS godkjente_opprykk
+                     (
+                         dommer_navn TEXT PRIMARY KEY
+                     )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS engangskoder
+                     (
+                         epost      TEXT PRIMARY KEY,
+                         kode       TEXT,
+                         kode_hash  TEXT,
+                         forsok     INT DEFAULT 0,
+                         sist_sendt TIMESTAMP,
+                         utloper    TIMESTAMP
+                     )''')
 
-    c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS selvbetjening BOOLEAN DEFAULT TRUE")
-    c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS laast BOOLEAN DEFAULT FALSE")
-    c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS status TEXT DEFAULT ''")
-    c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS aktiv BOOLEAN DEFAULT TRUE")
+        # Bakoverkompatible tabellutvidelser
+        c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS selvbetjening BOOLEAN DEFAULT TRUE")
+        c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS laast BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS status TEXT DEFAULT ''")
+        c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS aktiv BOOLEAN DEFAULT TRUE")
+        c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS krever_ekstra BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE kamper ADD COLUMN IF NOT EXISTS krevende_merknad TEXT DEFAULT ''")
 
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS epost TEXT")
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS siste_innlogging TIMESTAMP")
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS antall_innlogginger INT DEFAULT 0")
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS epost_aktivert BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS epost TEXT")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS siste_innlogging TIMESTAMP")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS antall_innlogginger INT DEFAULT 0")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS epost_aktivert BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS epost_bekreftet BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS motta_varsler BOOLEAN DEFAULT TRUE")
+        c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS kan_vaere_observator BOOLEAN DEFAULT FALSE")
 
-    c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS siste_innlogging TIMESTAMP")
-    c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS antall_innlogginger INT DEFAULT 0")
-    c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS epost_aktivert BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS siste_innlogging TIMESTAMP")
+        c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS antall_innlogginger INT DEFAULT 0")
+        c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS epost_aktivert BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS epost_bekreftet BOOLEAN DEFAULT FALSE")
+        c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS motta_varsler BOOLEAN DEFAULT TRUE")
 
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS epost_bekreftet BOOLEAN DEFAULT FALSE")
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS motta_varsler BOOLEAN DEFAULT TRUE")
-
-    c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS epost_bekreftet BOOLEAN DEFAULT FALSE")
-    c.execute("ALTER TABLE dommer_ansvar ADD COLUMN IF NOT EXISTS motta_varsler BOOLEAN DEFAULT TRUE")
-
-    # Kolonne for observatør-tilgang
-    c.execute("ALTER TABLE dommer_status ADD COLUMN IF NOT EXISTS kan_vaere_observator BOOLEAN DEFAULT FALSE")
+        # Sikkerhetsutvidelser for engangskoder
+        c.execute("ALTER TABLE engangskoder ADD COLUMN IF NOT EXISTS kode_hash TEXT")
+        c.execute("ALTER TABLE engangskoder ADD COLUMN IF NOT EXISTS forsok INT DEFAULT 0")
+        c.execute("ALTER TABLE engangskoder ADD COLUMN IF NOT EXISTS sist_sendt TIMESTAMP")
 
 
 @st.cache_data(ttl=300)
 def load_data(_conn):
     return execute_query_to_df(
         "SELECT * FROM kamper WHERE (aktiv = TRUE OR aktiv IS NULL) ORDER BY dato ASC, tid ASC",
-        conn
+        _conn
     )
 
 
@@ -338,13 +381,34 @@ def get_allowed_ages(nivå, match_count, is_approved):
 # 4. E-POST OG INNLOGGINGSKODE
 # ==========================================
 def generer_og_send_engangskode(conn, mottaker_epost, navn):
-    kode = str(random.randint(100000, 999999))
-    utloper = datetime.now() + timedelta(minutes=15)
+    mottaker_epost_clean = mottaker_epost.lower().strip()
 
-    c = conn.cursor()
-    c.execute(
-        "INSERT INTO engangskoder (epost, kode, utloper) VALUES (%s, %s, %s) ON CONFLICT (epost) DO UPDATE SET kode = EXCLUDED.kode, utloper = EXCLUDED.utloper",
-        (mottaker_epost.lower().strip(), kode, utloper))
+    with conn.cursor() as c:
+        # Sjekk cooldown (60 sekunder) for å forhindre spam
+        c.execute("SELECT sist_sendt FROM engangskoder WHERE epost = %s", (mottaker_epost_clean,))
+        rad = c.fetchone()
+        if rad and rad[0]:
+            sist_sendt = rad[0]
+            sekunder_siden = (datetime.now() - sist_sendt).total_seconds()
+            if sekunder_siden < 60:
+                sekunder_igjen = int(60 - sekunder_siden)
+                return False, f"Vennligst vent {sekunder_igjen} sekunder før du ber om en ny kode."
+
+        # Generer kryptografisk sikker 6-sifret kode
+        kode = f"{secrets.randbelow(900000) + 100000}"
+        kode_hash = hashlib.sha256(kode.encode('utf-8')).hexdigest()
+        utloper = datetime.now() + timedelta(minutes=15)
+
+        c.execute("""
+            INSERT INTO engangskoder (epost, kode, kode_hash, forsok, sist_sendt, utloper)
+            VALUES (%s, %s, %s, 0, NOW(), %s)
+            ON CONFLICT (epost) DO UPDATE
+            SET kode = EXCLUDED.kode,
+                kode_hash = EXCLUDED.kode_hash,
+                forsok = 0,
+                sist_sendt = NOW(),
+                utloper = EXCLUDED.utloper
+        """, (mottaker_epost_clean, kode, kode_hash, utloper))
 
     try:
         import smtplib
@@ -358,7 +422,7 @@ def generer_og_send_engangskode(conn, mottaker_epost, navn):
         tekst = f"Hei {navn}!\n\nDin engangskode for innlogging på Dommerberamming Freidig Håndball er: {kode}\n\nKoden er gyldig i 15 minutter."
         msg = MIMEText(tekst)
         msg['From'] = avsender
-        msg['To'] = mottaker_epost
+        msg['To'] = mottaker_epost_clean
         msg['Subject'] = f"Innloggingskode: {kode}"
 
         server = smtplib.SMTP(smtp_server, smtp_port)
@@ -372,35 +436,68 @@ def generer_og_send_engangskode(conn, mottaker_epost, navn):
 
 
 def verifiser_engangskode(conn, mottaker_epost, skrevet_kode):
-    c = conn.cursor()
-    c.execute("SELECT kode, utloper FROM engangskoder WHERE epost = %s", (mottaker_epost.lower().strip(),))
-    rad = c.fetchone()
-    if not rad:
-        return False, "Ingen kode funnet. Be om ny kode."
+    mottaker_epost_clean = mottaker_epost.lower().strip()
+    skrevet_kode_clean = skrevet_kode.strip()
+    skrevet_hash = hashlib.sha256(skrevet_kode_clean.encode('utf-8')).hexdigest()
 
-    lagret_kode, utloper = rad
-    if datetime.now() > utloper:
-        return False, "Koden har utløpt. Be om ny kode."
+    with conn.cursor() as c:
+        c.execute("SELECT kode, kode_hash, forsok, utloper FROM engangskoder WHERE epost = %s", (mottaker_epost_clean,))
+        rad = c.fetchone()
+        if not rad:
+            return False, "Ingen aktiv kode funnet. Be om ny kode."
 
-    if skrevet_kode.strip() == lagret_kode:
-        c.execute("DELETE FROM engangskoder WHERE epost = %s", (mottaker_epost.lower().strip(),))
-        c.execute("UPDATE dommer_status SET epost_bekreftet = TRUE WHERE LOWER(epost) LIKE %s",
-                  ('%' + mottaker_epost.lower().strip() + '%',))
-        c.execute("UPDATE dommer_ansvar SET epost_bekreftet = TRUE WHERE LOWER(epost) LIKE %s",
-                  ('%' + mottaker_epost.lower().strip() + '%',))
-        return True, "Vellykket innlogging!"
+        lagret_kode, lagret_hash, forsok, utloper = rad
+        forsok = forsok or 0
 
-    return False, "Feil kode."
+        if forsok >= 3:
+            c.execute("DELETE FROM engangskoder WHERE epost = %s", (mottaker_epost_clean,))
+            return False, "For mange feilede forsøk. Koden er sperret av sikkerhetshensyn. Be om ny kode."
+
+        if utloper and datetime.now() > utloper:
+            c.execute("DELETE FROM engangskoder WHERE epost = %s", (mottaker_epost_clean,))
+            return False, "Koden har utløpt. Be om ny kode."
+
+        # Valider mot SHA-256 hash eller klartekst
+        matcher = (lagret_hash and lagret_hash == skrevet_hash) or (lagret_kode and lagret_kode == skrevet_kode_clean)
+
+        if matcher:
+            c.execute("DELETE FROM engangskoder WHERE epost = %s", (mottaker_epost_clean,))
+
+            # Eksakt matching per adresse etter splitting av semikolon/komma
+            c.execute("SELECT navn, epost FROM dommer_status WHERE epost IS NOT NULL AND epost != ''")
+            for d_navn, d_epost in c.fetchall():
+                adresser = [e.strip().lower() for e in str(d_epost).replace(',', ';').split(';') if e.strip()]
+                if mottaker_epost_clean in adresser:
+                    c.execute("UPDATE dommer_status SET epost_bekreftet = TRUE WHERE navn = %s", (d_navn,))
+
+            c.execute("SELECT navn, epost FROM dommer_ansvar WHERE epost IS NOT NULL AND epost != ''")
+            for a_navn, a_epost in c.fetchall():
+                adresser = [e.strip().lower() for e in str(a_epost).replace(',', ';').split(';') if e.strip()]
+                if mottaker_epost_clean in adresser:
+                    c.execute("UPDATE dommer_ansvar SET epost_bekreftet = TRUE WHERE navn = %s", (a_navn,))
+
+            return True, "Vellykket innlogging!"
+        else:
+            nytt_antall = forsok + 1
+            if nytt_antall >= 3:
+                c.execute("DELETE FROM engangskoder WHERE epost = %s", (mottaker_epost_clean,))
+                return False, "Feil kode! Koden er nå sperret etter 3 mislykkede forsøk. Be om ny kode."
+            else:
+                c.execute("UPDATE engangskoder SET forsok = %s WHERE epost = %s", (nytt_antall, mottaker_epost_clean))
+                igjen = 3 - nytt_antall
+                return False, f"Feil kode. Du har {igjen} forsøk igjen."
 
 
 def registrer_siste_innlogging(conn, tabell, navn):
-    c = conn.cursor()
-    c.execute(f"""
-        UPDATE {tabell} 
-        SET siste_innlogging = NOW(), 
-            antall_innlogginger = COALESCE(antall_innlogginger, 0) + 1 
-        WHERE navn = %s
-    """, (navn,))
+    if tabell not in ["dommer_status", "dommer_ansvar"]:
+        return
+    with conn.cursor() as c:
+        c.execute(f"""
+            UPDATE {tabell} 
+            SET siste_innlogging = NOW(), 
+                antall_innlogginger = COALESCE(antall_innlogginger, 0) + 1 
+            WHERE navn = %s
+        """, (navn,))
 
 
 def send_felles_epost(mottakere, emne, innhold):
@@ -468,8 +565,34 @@ def oppstart_databasesynk():
 
 oppstart_databasesynk()
 df_all = load_data(conn)
+if not df_all.empty:
+    if 'krever_ekstra' not in df_all.columns:
+        df_all['krever_ekstra'] = False
+    df_all['krever_ekstra'] = df_all['krever_ekstra'].fillna(False).astype(bool)
+    if 'krevende_merknad' not in df_all.columns:
+        df_all['krevende_merknad'] = ''
+    df_all['krevende_merknad'] = df_all['krevende_merknad'].fillna('')
 
-turnering_liste = []
+
+def render_kpi_dashboard(df_kamper, role_title="Klubben"):
+    if df_kamper.empty:
+        return
+
+    totalt = len(df_kamper)
+    m_obs = len(df_kamper[df_kamper['observator'].fillna('').str.strip() != ''])
+    obs_pct = (m_obs / totalt * 100) if totalt > 0 else 0.0
+
+    krevende = len(df_kamper[df_kamper['krever_ekstra'] == True]) if 'krever_ekstra' in df_kamper.columns else 0
+    krevende_m_obs = len(df_kamper[(df_kamper['krever_ekstra'] == True) & (df_kamper['observator'].fillna('').str.strip() != '')]) if 'krever_ekstra' in df_kamper.columns else 0
+    krevende_pct = (krevende_m_obs / krevende * 100) if krevende > 0 else 0.0
+
+    with st.container(border=True):
+        st.markdown(f"**📈 Nøkkeltall og Veiledningsgrad ({role_title}):**")
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Totalt kamper", totalt)
+        col2.metric("Med observatør", f"{m_obs} ({obs_pct:.1f} %)", help="Andel kamper som har fått tildelt observatør")
+        col3.metric("Krevende kamper 🔥", krevende, help="Kamper markert som krever ekstra erfaring")
+        col4.metric("Krevende m/observatør", f"{krevende_m_obs} ({krevende_pct:.1f} %)", help="Andel krevende kamper som er sikret observatør")
 if not df_all.empty:
     turneringer = df_all['turnering'].dropna().unique().tolist()
     turnering_liste = sorted(list(set(turneringer)))
@@ -498,15 +621,42 @@ if not st.session_state.logged_in:
                                   ["Administrator", "Dommerkontakt / Lagleder", "Dommer", "Observatør"])
 
     if login_type == "Administrator":
-        pwd = st.sidebar.text_input("Administrator passord", type="password")
-        if st.sidebar.button("Logg inn", type="primary"):
-            if pwd.strip() == ADMIN_PASSORD:
-                st.session_state.logged_in = True
-                st.session_state.user_role = "admin"
-                st.cache_data.clear()
-                st.rerun()
-            else:
-                st.sidebar.error("Feil passord!")
+        if ADMIN_EPOST:
+            st.sidebar.caption(f"Send engangskode til registrert administrator-adresse.")
+            if st.sidebar.button("Send meg innloggingskode", key="btn_admin_send_kode", type="secondary"):
+                ok, msg = generer_og_send_engangskode(conn, ADMIN_EPOST, "Administrator")
+                if ok:
+                    st.session_state.venter_paa_kode = True
+                    st.session_state.epost_for_kode = ADMIN_EPOST
+                    st.sidebar.success(msg)
+                else:
+                    st.sidebar.error(msg)
+
+            if st.session_state.venter_paa_kode and st.session_state.epost_for_kode == ADMIN_EPOST:
+                skrevet_kode = st.sidebar.text_input("Skriv inn 6-sifret kode fra e-post", key="admin_kode_input")
+                if st.sidebar.button("Bekreft kode og logg inn", key="btn_admin_verify", type="primary"):
+                    suksess, meld = verifiser_engangskode(conn, ADMIN_EPOST, skrevet_kode)
+                    if suksess:
+                        st.session_state.logged_in = True
+                        st.session_state.user_role = "admin"
+                        st.session_state.venter_paa_kode = False
+                        st.cache_data.clear()
+                        st.rerun()
+                    else:
+                        st.sidebar.error(meld)
+
+        # Fallback-løsning for administrator (sikrer tilgang dersom SMTP feiler)
+        with st.sidebar.expander("🔐 Nødinnlogging med passord", expanded=not bool(ADMIN_EPOST)):
+            pwd = st.text_input("Administrator passord", type="password", key="admin_pwd_input")
+            if st.button("Logg inn med passord", key="btn_admin_pwd", type="primary" if not ADMIN_EPOST else "secondary"):
+                if pwd.strip() == ADMIN_PASSORD:
+                    st.session_state.logged_in = True
+                    st.session_state.user_role = "admin"
+                    st.session_state.venter_paa_kode = False
+                    st.cache_data.clear()
+                    st.rerun()
+                else:
+                    st.error("Feil passord!")
 
     elif login_type == "Dommerkontakt / Lagleder":
         if not ansvarlig_navn_liste:
@@ -523,60 +673,58 @@ if not st.session_state.logged_in:
                 if r:
                     epost_val, epost_aktivert = r[0] or "", bool(r[1])
 
-            bruk_epost_innlogging = KREVER_EPOST_INNLOGGING or epost_aktivert
+            bruk_epost_innlogging = KREVER_EPOST_INNLOGGING or epost_aktivert or bool(epost_val)
 
-            if bruk_epost_innlogging and valgt_navn:
-                st.sidebar.caption(f"E-postinnlogging aktivert for {valgt_navn}")
-                if not epost_val:
-                    st.sidebar.error("Ingen e-postadresse registrert på denne brukeren! Kontakt admin.")
-                else:
-                    if st.sidebar.button("Send meg innloggingskode", type="secondary"):
-                        ok, msg = generer_og_send_engangskode(conn, epost_val, valgt_navn)
-                        if ok:
-                            st.session_state.venter_paa_kode = True
-                            st.session_state.epost_for_kode = epost_val
-                            st.sidebar.success(msg)
-                        else:
-                            st.sidebar.error(msg)
-
-                    if st.session_state.venter_paa_kode and st.session_state.epost_for_kode == epost_val:
-                        skrevet_kode = st.sidebar.text_input("Skriv inn 6-sifret kode fra e-post")
-                        if st.sidebar.button("Bekreft kode og logg inn", type="primary"):
-                            suksess, meld = verifiser_engangskode(conn, epost_val, skrevet_kode)
-                            if suksess:
-                                lag_string = df_ansvarlige[df_ansvarlige['navn'] == valgt_navn]['lag_liste'].iloc[0]
-                                mine_lag = [l.strip() for l in lag_string.split("|")] if pd.notna(
-                                    lag_string) and lag_string else []
-
-                                registrer_siste_innlogging(conn, "dommer_ansvar", valgt_navn)
-
-                                st.session_state.logged_in = True
-                                st.session_state.user_role = "lagleder"
-                                st.session_state.user_name = valgt_navn
-                                st.session_state.user_teams = mine_lag
-                                st.session_state.venter_paa_kode = False
-                                st.cache_data.clear()
-                                st.rerun()
-                            else:
-                                st.sidebar.error(meld)
-            else:
-                pwd = st.sidebar.text_input("Passord", type="password")
-                if st.sidebar.button("Logg inn", type="primary"):
-                    if valgt_navn and pwd.strip() == LAGLEDER_PASSORD:
-                        lag_string = df_ansvarlige[df_ansvarlige['navn'] == valgt_navn]['lag_liste'].iloc[0]
-                        mine_lag = [l.strip() for l in lag_string.split("|")] if pd.notna(
-                            lag_string) and lag_string else []
-
-                        registrer_siste_innlogging(conn, "dommer_ansvar", valgt_navn)
-
-                        st.session_state.logged_in = True
-                        st.session_state.user_role = "lagleder"
-                        st.session_state.user_name = valgt_navn
-                        st.session_state.user_teams = mine_lag
-                        st.cache_data.clear()
-                        st.rerun()
+            if valgt_navn and epost_val:
+                st.sidebar.caption(f"E-postinnlogging tilgjengelig for {valgt_navn}")
+                if st.sidebar.button("Send meg innloggingskode", key="btn_ll_send_kode", type="secondary"):
+                    første_epost = [e.strip() for e in epost_val.replace(',', ';').split(';') if e.strip()][0]
+                    ok, msg = generer_og_send_engangskode(conn, første_epost, valgt_navn)
+                    if ok:
+                        st.session_state.venter_paa_kode = True
+                        st.session_state.epost_for_kode = første_epost
+                        st.sidebar.success(msg)
                     else:
-                        st.sidebar.error("Feil passord eller manglende navn!")
+                        st.sidebar.error(msg)
+
+                if st.session_state.venter_paa_kode and st.session_state.epost_for_kode in [e.strip().lower() for e in epost_val.replace(',', ';').split(';')]:
+                    skrevet_kode = st.sidebar.text_input("Skriv inn 6-sifret kode fra e-post", key="ll_kode_input")
+                    if st.sidebar.button("Bekreft kode og logg inn", key="btn_ll_verify", type="primary"):
+                        suksess, meld = verifiser_engangskode(conn, st.session_state.epost_for_kode, skrevet_kode)
+                        if suksess:
+                            lag_string = df_ansvarlige[df_ansvarlige['navn'] == valgt_navn]['lag_liste'].iloc[0]
+                            mine_lag = [l.strip() for l in lag_string.split("|")] if pd.notna(lag_string) and lag_string else []
+
+                            registrer_siste_innlogging(conn, "dommer_ansvar", valgt_navn)
+
+                            st.session_state.logged_in = True
+                            st.session_state.user_role = "lagleder"
+                            st.session_state.user_name = valgt_navn
+                            st.session_state.user_teams = mine_lag
+                            st.session_state.venter_paa_kode = False
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.sidebar.error(meld)
+
+            if not KREVER_EPOST_INNLOGGING:
+                with st.sidebar.expander("🔑 Logg inn med passord (alternativ)", expanded=not bool(epost_val)):
+                    pwd = st.text_input("Passord", type="password", key="ll_pwd_input")
+                    if st.button("Logg inn med passord", key="btn_ll_pwd", type="primary" if not epost_val else "secondary"):
+                        if valgt_navn and pwd.strip() == LAGLEDER_PASSORD:
+                            lag_string = df_ansvarlige[df_ansvarlige['navn'] == valgt_navn]['lag_liste'].iloc[0]
+                            mine_lag = [l.strip() for l in lag_string.split("|")] if pd.notna(lag_string) and lag_string else []
+
+                            registrer_siste_innlogging(conn, "dommer_ansvar", valgt_navn)
+
+                            st.session_state.logged_in = True
+                            st.session_state.user_role = "lagleder"
+                            st.session_state.user_name = valgt_navn
+                            st.session_state.user_teams = mine_lag
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.error("Feil passord eller manglende navn!")
 
     elif login_type == "Dommer":
         aktiv_dommer_liste = get_active_referees_list(conn)
@@ -594,52 +742,52 @@ if not st.session_state.logged_in:
                 if r:
                     epost_val, epost_aktivert = r[0] or "", bool(r[1])
 
-            bruk_epost_innlogging = KREVER_EPOST_INNLOGGING or epost_aktivert
+            bruk_epost_innlogging = KREVER_EPOST_INNLOGGING or epost_aktivert or bool(epost_val)
 
-            if bruk_epost_innlogging and valgt_dommer:
-                st.sidebar.caption(f"E-postinnlogging aktivert for {valgt_dommer}")
-                if not epost_val:
-                    st.sidebar.error("Ingen e-postadresse registrert på denne dommeren! Kontakt admin.")
-                else:
-                    if st.sidebar.button("Send meg innloggingskode", type="secondary"):
-                        ok, msg = generer_og_send_engangskode(conn, epost_val, valgt_dommer)
-                        if ok:
-                            st.session_state.venter_paa_kode = True
-                            st.session_state.epost_for_kode = epost_val
-                            st.sidebar.success(msg)
-                        else:
-                            st.sidebar.error(msg)
-
-                    if st.session_state.venter_paa_kode and st.session_state.epost_for_kode == epost_val:
-                        skrevet_kode = st.sidebar.text_input("Skriv inn 6-sifret kode fra e-post")
-                        if st.sidebar.button("Bekreft kode og logg inn", type="primary"):
-                            suksess, meld = verifiser_engangskode(conn, epost_val, skrevet_kode)
-                            if suksess:
-                                registrer_siste_innlogging(conn, "dommer_status", valgt_dommer)
-
-                                st.session_state.logged_in = True
-                                st.session_state.user_role = "dommer"
-                                st.session_state.user_name = valgt_dommer
-                                st.session_state.user_teams = []
-                                st.session_state.venter_paa_kode = False
-                                st.cache_data.clear()
-                                st.rerun()
-                            else:
-                                st.sidebar.error(meld)
-            else:
-                pwd = st.sidebar.text_input("Passord", type="password")
-                if st.sidebar.button("Logg inn", type="primary"):
-                    if valgt_dommer and pwd.strip() == DOMMER_PASSORD:
-                        registrer_siste_innlogging(conn, "dommer_status", valgt_dommer)
-
-                        st.session_state.logged_in = True
-                        st.session_state.user_role = "dommer"
-                        st.session_state.user_name = valgt_dommer
-                        st.session_state.user_teams = []
-                        st.cache_data.clear()
-                        st.rerun()
+            if valgt_dommer and epost_val:
+                st.sidebar.caption(f"E-postinnlogging tilgjengelig for {valgt_dommer}")
+                if st.sidebar.button("Send meg innloggingskode", key="btn_dommer_send_kode", type="secondary"):
+                    første_epost = [e.strip() for e in epost_val.replace(',', ';').split(';') if e.strip()][0]
+                    ok, msg = generer_og_send_engangskode(conn, første_epost, valgt_dommer)
+                    if ok:
+                        st.session_state.venter_paa_kode = True
+                        st.session_state.epost_for_kode = første_epost
+                        st.sidebar.success(msg)
                     else:
-                        st.sidebar.error("Feil passord eller manglende navn!")
+                        st.sidebar.error(msg)
+
+                if st.session_state.venter_paa_kode and st.session_state.epost_for_kode in [e.strip().lower() for e in epost_val.replace(',', ';').split(';')]:
+                    skrevet_kode = st.sidebar.text_input("Skriv inn 6-sifret kode fra e-post", key="dommer_kode_input")
+                    if st.sidebar.button("Bekreft kode og logg inn", key="btn_dommer_verify", type="primary"):
+                        suksess, meld = verifiser_engangskode(conn, st.session_state.epost_for_kode, skrevet_kode)
+                        if suksess:
+                            registrer_siste_innlogging(conn, "dommer_status", valgt_dommer)
+
+                            st.session_state.logged_in = True
+                            st.session_state.user_role = "dommer"
+                            st.session_state.user_name = valgt_dommer
+                            st.session_state.user_teams = []
+                            st.session_state.venter_paa_kode = False
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.sidebar.error(meld)
+
+            if not KREVER_EPOST_INNLOGGING:
+                with st.sidebar.expander("🔑 Logg inn med passord (alternativ)", expanded=not bool(epost_val)):
+                    pwd = st.text_input("Passord", type="password", key="dommer_pwd_input")
+                    if st.button("Logg inn med passord", key="btn_dommer_pwd", type="primary" if not epost_val else "secondary"):
+                        if valgt_dommer and pwd.strip() == DOMMER_PASSORD:
+                            registrer_siste_innlogging(conn, "dommer_status", valgt_dommer)
+
+                            st.session_state.logged_in = True
+                            st.session_state.user_role = "dommer"
+                            st.session_state.user_name = valgt_dommer
+                            st.session_state.user_teams = []
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.error("Feil passord eller manglende navn!")
 
     elif login_type == "Observatør":
         aktiv_observator_liste = get_active_observers_list(conn)
@@ -648,20 +796,59 @@ if not st.session_state.logged_in:
                 "Ingen aktive observatører registrert ennå. Sett opp rettigheter i admin-panelet eller importer fra Excel.")
         else:
             valgt_observator = st.sidebar.selectbox("Hvem er du?", aktiv_observator_liste)
-            pwd = st.sidebar.text_input("Observatør passord", type="password")
 
-            if st.sidebar.button("Logg inn", type="primary"):
-                if valgt_observator and pwd.strip() == OBSERVATOR_PASSORD:
-                    registrer_siste_innlogging(conn, "dommer_status", valgt_observator)
+            c = conn.cursor()
+            epost_val = ""
+            if valgt_observator:
+                c.execute("SELECT epost FROM dommer_status WHERE navn=%s", (valgt_observator,))
+                r = c.fetchone()
+                if r:
+                    epost_val = r[0] or ""
 
-                    st.session_state.logged_in = True
-                    st.session_state.user_role = "observator"
-                    st.session_state.user_name = valgt_observator
-                    st.session_state.user_teams = []
-                    st.cache_data.clear()
-                    st.rerun()
-                else:
-                    st.sidebar.error("Feil passord eller manglende navn!")
+            if valgt_observator and epost_val:
+                st.sidebar.caption(f"E-postinnlogging tilgjengelig for {valgt_observator}")
+                if st.sidebar.button("Send meg innloggingskode", key="btn_obs_send_kode", type="secondary"):
+                    første_epost = [e.strip() for e in epost_val.replace(',', ';').split(';') if e.strip()][0]
+                    ok, msg = generer_og_send_engangskode(conn, første_epost, valgt_observator)
+                    if ok:
+                        st.session_state.venter_paa_kode = True
+                        st.session_state.epost_for_kode = første_epost
+                        st.sidebar.success(msg)
+                    else:
+                        st.sidebar.error(msg)
+
+                if st.session_state.venter_paa_kode and st.session_state.epost_for_kode in [e.strip().lower() for e in epost_val.replace(',', ';').split(';')]:
+                    skrevet_kode = st.sidebar.text_input("Skriv inn 6-sifret kode fra e-post", key="obs_kode_input")
+                    if st.sidebar.button("Bekreft kode og logg inn", key="btn_obs_verify", type="primary"):
+                        suksess, meld = verifiser_engangskode(conn, st.session_state.epost_for_kode, skrevet_kode)
+                        if suksess:
+                            registrer_siste_innlogging(conn, "dommer_status", valgt_observator)
+
+                            st.session_state.logged_in = True
+                            st.session_state.user_role = "observator"
+                            st.session_state.user_name = valgt_observator
+                            st.session_state.user_teams = []
+                            st.session_state.venter_paa_kode = False
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.sidebar.error(meld)
+
+            if not KREVER_EPOST_INNLOGGING:
+                with st.sidebar.expander("🔑 Logg inn med passord (alternativ)", expanded=not bool(epost_val)):
+                    pwd = st.text_input("Observatør passord", type="password", key="obs_pwd_input")
+                    if st.button("Logg inn med passord", key="btn_obs_pwd", type="primary" if not epost_val else "secondary"):
+                        if valgt_observator and pwd.strip() == OBSERVATOR_PASSORD:
+                            registrer_siste_innlogging(conn, "dommer_status", valgt_observator)
+
+                            st.session_state.logged_in = True
+                            st.session_state.user_role = "observator"
+                            st.session_state.user_name = valgt_observator
+                            st.session_state.user_teams = []
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.error("Feil passord eller manglende navn!")
 
 else:
     rolle_navn = "Administrator" if st.session_state.user_role == "admin" else st.session_state.user_name
@@ -694,11 +881,41 @@ if user_role == "none":
 # ==========================================
 if user_role == "observator":
     st.subheader(f"Velkommen, {st.session_state.user_name} 🔍")
-    st.markdown("Her har du oversikt over kamper. Du kan skrive deg på som observatør på kamper der feltet er ledig.")
+    st.markdown("Her har du oversikt over kamper. Du kan skrive deg på som observatør på kamper der feltet er ledig, og spesielt prioritere kamper som krever litt ekstra erfaring.")
 
-    filter_options = ["Alle"] + sorted(df_all['dato'].dropna().unique().tolist())
-    filter_date = st.selectbox("Filtrer på dato:", filter_options)
-    display_df = df_all if filter_date == "Alle" else df_all[df_all['dato'] == filter_date]
+    # Personlige og klubbens KPI-er
+    mine_oppdrag = len(df_all[df_all['observator'] == st.session_state.user_name])
+    totalt_klubb_obs = len(df_all[df_all['observator'].fillna('').str.strip() != ''])
+    krevende_uten_obs = len(df_all[(df_all['krever_ekstra'] == True) & (df_all['observator'].fillna('').str.strip() == '')])
+
+    with st.container(border=True):
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Dine observasjonsoppdrag", mine_oppdrag, help="Antall kamper du er tildelt som observatør")
+        c2.metric("Totalt veiledet i klubben", totalt_klubb_obs, help="Totalt antall kamper med observatør i klubben")
+        c3.metric("Krevende kamper som venter 🔥", krevende_uten_obs, help="Krevende kamper som mangler observatør")
+
+    # Hurtigfiltre
+    col_filter_dato, col_filter_status = st.columns([1, 2])
+    with col_filter_dato:
+        filter_options = ["Alle"] + sorted(df_all['dato'].dropna().unique().tolist())
+        filter_date = st.selectbox("Filtrer på dato:", filter_options)
+    with col_filter_status:
+        filter_status = st.segmented_control(
+            "Visning:",
+            ["Alle kamper", "Krevende kamper 🔥", "Trenger observatør ⚠️", "Mine oppdrag 🙋‍♂️"],
+            default="Alle kamper"
+        )
+
+    display_df = df_all.copy()
+    if filter_date != "Alle":
+        display_df = display_df[display_df['dato'] == filter_date]
+
+    if filter_status == "Krevende kamper 🔥":
+        display_df = display_df[display_df['krever_ekstra'] == True]
+    elif filter_status == "Trenger observatør ⚠️":
+        display_df = display_df[display_df['observator'].fillna('').str.strip() == '']
+    elif filter_status == "Mine oppdrag 🙋‍♂️":
+        display_df = display_df[display_df['observator'] == st.session_state.user_name]
 
     aktive_observatorer = get_active_observers_list(conn)
 
@@ -707,11 +924,13 @@ if user_role == "observator":
         hide_index=True,
         width="stretch",
         disabled=["kampnr", "runde", "dato", "tid", "hjemmelag", "bortelag", "bane", "arrangor", "dommer_1", "dommer_2",
-                  "turnering", "laast", "status"],
+                  "turnering", "laast", "status", "krever_ekstra", "krevende_merknad"],
         column_config={
             "kampnr": None,
             "runde": None,
             "arrangor": None,
+            "krever_ekstra": st.column_config.CheckboxColumn("Krevende 🔥", disabled=True),
+            "krevende_merknad": st.column_config.TextColumn("Merknad 📝", disabled=True),
             "dommer_1": st.column_config.TextColumn("Dommer 1 (Skrivebeskyttet)"),
             "dommer_2": st.column_config.TextColumn("Dommer 2 (Skrivebeskyttet)"),
             "observator": st.column_config.SelectboxColumn(
@@ -723,16 +942,16 @@ if user_role == "observator":
     )
 
     if st.button("Lagre Observatør-endringer", type="primary"):
-        c = conn.cursor()
-        endret_antall = 0
-        for idx, row in edited_obs_df.iterrows():
-            orig_row = display_df.loc[idx]
-            ny_obs = str(row.get('observator', '')).strip()
-            gammel_obs = str(orig_row.get('observator', '')).strip()
+        with conn.cursor() as c:
+            endret_antall = 0
+            for idx, row in edited_obs_df.iterrows():
+                orig_row = display_df.loc[idx]
+                ny_obs = str(row.get('observator', '')).strip()
+                gammel_obs = str(orig_row.get('observator', '')).strip()
 
-            if ny_obs != gammel_obs:
-                c.execute("UPDATE kamper SET observator=%s WHERE kampnr=%s", (ny_obs, str(row['kampnr'])))
-                endret_antall += 1
+                if ny_obs != gammel_obs:
+                    c.execute("UPDATE kamper SET observator=%s WHERE kampnr=%s", (ny_obs, str(row['kampnr'])))
+                    endret_antall += 1
 
         if endret_antall > 0:
             st.success(f"Oppdatert observatør på {endret_antall} kamp(er)!")
@@ -754,13 +973,41 @@ if user_role == "dommer":
 
     antall_kamper = get_match_count(conn, st.session_state.user_name)
 
+    c.execute("""
+        SELECT COUNT(*) FROM kamper
+        WHERE (dommer_1=%s OR dommer_2=%s)
+          AND (observator IS NOT NULL AND observator != '')
+    """, (st.session_state.user_name, st.session_state.user_name))
+    kamper_med_obs = c.fetchone()[0]
+
     c.execute("SELECT 1 FROM godkjente_opprykk WHERE dommer_navn=%s", (st.session_state.user_name,))
     er_godkjent = bool(c.fetchone())
 
     tillatte_aldre = get_allowed_ages(nivaa, antall_kamper, er_godkjent)
 
     st.subheader(f"Velkommen, {st.session_state.user_name} 🟨")
-    st.markdown(f"**Ditt nivå:** {nivaa} | **Kamper dømt:** {antall_kamper}")
+
+    with st.container(border=True):
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Ditt nivå", nivaa)
+        k2.metric("Kamper dømt totalt", antall_kamper)
+        k3.metric("Kamper med observatør", kamper_med_obs, help="Antall kamper du har dømt sammen med veileder/observatør")
+
+        if nivaa == 'Nivå 11':
+            fremgang = min(1.0, antall_kamper / 10.0)
+            st.progress(fremgang, text=f"Progresjon mot opprykk: {antall_kamper}/10 kamper ({int(fremgang*100)}%)")
+
+        merker = []
+        if antall_kamper >= 20:
+            merker.append("🥇 Gullfløyte (20+ kamper)")
+        elif antall_kamper >= 10:
+            merker.append("🥈 Sølvfløyte (10+ kamper)")
+        elif antall_kamper >= 5:
+            merker.append("🥉 Bronsefløyte (5+ kamper)")
+        if kamper_med_obs > 0:
+            merker.append(f"👁️ Veiledet erfaring ({kamper_med_obs} kamper)")
+        if merker:
+            st.caption("Dine utmerkelser: " + " • ".join([f"**{m}**" for m in merker]))
 
     # 1. MINE TILDELTE KAMPER (Skrivebeskyttet visning inkl. observatør)
     st.markdown("### 📋 Mine tildelte kamper")
@@ -775,7 +1022,9 @@ if user_role == "dommer":
                      bortelag,
                      dommer_1,
                      dommer_2,
-                     observator
+                     observator,
+                     krever_ekstra,
+                     krevende_merknad
               FROM kamper
               WHERE (dommer_1 = %s OR dommer_2 = %s)
                 AND (aktiv = TRUE OR aktiv IS NULL)
@@ -786,7 +1035,8 @@ if user_role == "dommer":
 
     if mine_tildelte:
         df_mine = pd.DataFrame(mine_tildelte, columns=[
-            'Dato', 'Tid', 'Bane', 'Turnering', 'Hjemmelag', 'Bortelag', 'Dommer 1', 'Dommer 2', 'Observatør'
+            'Dato', 'Tid', 'Bane', 'Turnering', 'Hjemmelag', 'Bortelag', 'Dommer 1', 'Dommer 2', 'observator',
+            'krever_ekstra', 'krevende_merknad'
         ])
 
         def finn_makker(row):
@@ -795,9 +1045,21 @@ if user_role == "dommer":
             return row['Dommer 1'] if row['Dommer 1'] else "Ikke satt"
 
         df_mine['Makker'] = df_mine.apply(finn_makker, axis=1)
-        df_mine['Observatør'] = df_mine['Observatør'].apply(lambda x: x if x else "Ingen")
+        df_mine['Observatør 👁️'] = df_mine['observator'].apply(lambda x: f"👁️ {x}" if x and str(x).strip() else "Ingen")
+        df_mine['Krevende 🔥'] = df_mine.apply(
+            lambda r: f"🔥 {r['krevende_merknad']}" if r['krever_ekstra'] and r['krevende_merknad'] else ("🔥 Ja" if r['krever_ekstra'] else "-"),
+            axis=1
+        )
 
-        visning_mine = df_mine[['Dato', 'Tid', 'Bane', 'Turnering', 'Hjemmelag', 'Bortelag', 'Makker', 'Observatør']]
+        visning_mine = df_mine[['Dato', 'Tid', 'Bane', 'Turnering', 'Hjemmelag', 'Bortelag', 'Makker', 'Observatør 👁️', 'Krevende 🔥']]
+
+        antall_m_obs = len(df_mine[df_mine['Observatør 👁️'] != "Ingen"])
+        if antall_m_obs > 0:
+            st.info(f"💡 Du har {antall_m_obs} oppsatt(e) kamp(er) med observatør. Observatøren er der for å hjelpe, veilede og støtte deg!")
+
+        antall_krevende = len(df_mine[df_mine['krever_ekstra'] == True])
+        if antall_krevende > 0:
+            st.warning(f"🔥 Du er satt opp på {antall_krevende} kamp(er) markert som krevende. Ta gjerne kontakt med dommerkontakt eller observatør om du lurer på noe.")
 
         st.dataframe(
             visning_mine,
@@ -830,7 +1092,9 @@ if user_role == "dommer":
                      k.bane,
                      k.turnering,
                      k.arrangor,
-                     k.observator
+                     k.observator,
+                     k.krever_ekstra,
+                     k.krevende_merknad
               FROM kamper k
               WHERE (k.laast = FALSE OR k.laast IS NULL)
                 AND (k.aktiv = TRUE OR k.aktiv IS NULL)
@@ -858,7 +1122,13 @@ if user_role == "dommer":
     if tilgjengelige_kamper:
         kamper_df = pd.DataFrame(tilgjengelige_kamper,
                                  columns=['kampnr', 'dato', 'tid', 'hjemmelag', 'bortelag', 'bane', 'turnering',
-                                          'arrangor', 'observator'])
+                                          'arrangor', 'observator', 'krever_ekstra', 'krevende_merknad'])
+
+        kamper_df['Veileder 👁️'] = kamper_df['observator'].apply(lambda x: f"👁️ {x}" if x and str(x).strip() else "Ikke satt")
+        kamper_df['Krevende 🔥'] = kamper_df.apply(
+            lambda r: f"🔥 {r['krevende_merknad']}" if r['krever_ekstra'] and r['krevende_merknad'] else ("🔥 Ja" if r['krever_ekstra'] else "-"),
+            axis=1
+        )
 
         c.execute("SELECT COUNT(*) FROM dommer_status WHERE type_dommer=%s AND aktiv=TRUE", (nivaa,))
         antall_dommere_samme_nivaa = c.fetchone()[0] or 1
@@ -867,6 +1137,7 @@ if user_role == "dommer":
 
         st.info(
             f"Basert på kapasitet og rettferdig fordeling kan du melde interesse på inntil **{maks_kvote}** av disse kampene.")
+        st.caption("ℹ️ **Veiledning:** Kamper merket med `👁️` har observatør på plass for å veilede deg underveis. Kamper merket med `🔥` krever litt ekstra erfaring.")
 
         c.execute("SELECT kampnr FROM dommer_onsker WHERE dommer_navn=%s", (st.session_state.user_name,))
         mine_onsker = [row[0] for row in c.fetchall()]
@@ -874,14 +1145,18 @@ if user_role == "dommer":
 
         edited_onsker = st.data_editor(
             kamper_df, hide_index=True,
-            disabled=["dato", "tid", "hjemmelag", "bortelag", "bane", "turnering", "observator"],
+            disabled=["dato", "tid", "hjemmelag", "bortelag", "bane", "turnering", "Veileder 👁️", "Krevende 🔥"],
             width="stretch",
             column_config={
                 "Ønsker å dømme": st.column_config.CheckboxColumn("Meld interesse", default=False),
-                "observator": st.column_config.TextColumn("Observatør 👁️", disabled=True),
+                "Veileder 👁️": st.column_config.TextColumn("Observatør 👁️", disabled=True),
+                "Krevende 🔥": st.column_config.TextColumn("Krevende 🔥", disabled=True),
                 "arrangor": None,
                 "kampnr": None,
-                "runde": None
+                "runde": None,
+                "observator": None,
+                "krever_ekstra": None,
+                "krevende_merknad": None
             }
         )
 
@@ -1244,6 +1519,8 @@ else:
         view_df = view_df[view_df['laast'] == False]
 
 if not view_df.empty:
+    render_kpi_dashboard(view_df, role_title="Dine lag" if user_role == "lagleder" else "Klubben totalt")
+
     with st.expander("📊 Vis dommerstatistikk (Antall tildelte kamper)"):
         c.execute("""
                   SELECT dommer, COUNT(*) as antall
@@ -1300,19 +1577,41 @@ if not view_df.empty:
     if 'status' not in view_df.columns:
         view_df['status'] = ''
 
+    if 'krever_ekstra' not in view_df.columns:
+        view_df['krever_ekstra'] = False
+    view_df['krever_ekstra'] = view_df['krever_ekstra'].fillna(False).astype(bool)
+    if 'krevende_merknad' not in view_df.columns:
+        view_df['krevende_merknad'] = ''
+    view_df['krevende_merknad'] = view_df['krevende_merknad'].fillna('')
+
     aktiv_dommer_liste = get_active_referees_list(conn)
     aktiv_observator_liste = get_active_observers_list(conn)
 
-    filter_options = ["Alle"] + sorted(view_df['dato'].dropna().unique().tolist())
-    filter_date = st.selectbox("Filtrer på dato:", filter_options)
-    display_df = view_df if filter_date == "Alle" else view_df[view_df['dato'] == filter_date]
+    col_f1, col_f2, col_f3 = st.columns([1.2, 1.2, 1])
+    with col_f1:
+        filter_options = ["Alle"] + sorted(view_df['dato'].dropna().unique().tolist())
+        filter_date = st.selectbox("Filtrer på dato:", filter_options)
+    with col_f2:
+        filter_obs = st.selectbox("Observatør-filter:", ["Alle kamper", "Med observatør 👁️", "Uten observatør (Trenger veileder) ⚠️"])
+    with col_f3:
+        filter_krevende = st.checkbox("Vis kun krevende kamper 🔥", value=False)
+
+    display_df = view_df.copy()
+    if filter_date != "Alle":
+        display_df = display_df[display_df['dato'] == filter_date]
+    if filter_obs == "Med observatør 👁️":
+        display_df = display_df[display_df['observator'].fillna('').str.strip() != '']
+    elif filter_obs == "Uten observatør (Trenger veileder) ⚠️":
+        display_df = display_df[display_df['observator'].fillna('').str.strip() == '']
+    if filter_krevende:
+        display_df = display_df[display_df['krever_ekstra'] == True]
 
     if user_role == "admin":
         st.markdown(
-            "Fyll inn dommere og observatører. **Huk av for 'Låst (TA)'** når kampen er ferdig berammet i MinIdrett/TA.")
+            "Fyll inn dommere og observatører. **Huk av for 'Låst (TA)'** når kampen er ferdig berammet i MinIdrett/TA. **Marker 'Krevende 🔥'** for kamper som krever ekstra oppfølging.")
     else:
         st.markdown(
-            "Sett opp dommere på dine kamper. **Admin vil låse kampen** når den er ferdig berammet i Turneringsadmin (TA).")
+            "Sett opp dommere på dine kamper. **Marker 'Krevende 🔥'** hvis kampen krever erfarne dommere eller observatør. **Admin vil låse kampen** når den er ferdig berammet i TA.")
 
     kampnr_konfig = (
         st.column_config.TextColumn("Kamp-ID", disabled=True)
@@ -1334,6 +1633,10 @@ if not view_df.empty:
                                                          options=aktiv_dommer_liste),
             "observator": st.column_config.SelectboxColumn("Observatør 👁️",
                                                            options=aktiv_observator_liste),
+            "krever_ekstra": st.column_config.CheckboxColumn("Krevende 🔥",
+                                                             help="Huk av dersom kampen krever ekstra erfaring eller oppfølging"),
+            "krevende_merknad": st.column_config.TextColumn("Merknad 📝",
+                                                            help="F.eks. lokaloppgjør, høyt tempo"),
             "Interesserte dommere": st.column_config.ListColumn("🙋‍♂️ Ønsker (Nivå | Kamper)", width="large"),
             "laast": st.column_config.CheckboxColumn("Låst (TA) 🔒"),
             "status": st.column_config.TextColumn("Status"),
@@ -1344,33 +1647,39 @@ if not view_df.empty:
     col_save, col_clear, col_export = st.columns([1.5, 1.5, 2])
     with col_save:
         if st.button("Lagre Beramming", type="primary"):
-            endret_antall = 0
-            for idx, row in edited_df.iterrows():
-                orig_row = display_df.loc[idx]
+            with conn.cursor() as c:
+                endret_antall = 0
+                for idx, row in edited_df.iterrows():
+                    orig_row = display_df.loc[idx]
 
-                har_endring = (
-                        str(row.get('dommer_1', '')) != str(orig_row.get('dommer_1', '')) or
-                        str(row.get('dommer_2', '')) != str(orig_row.get('dommer_2', '')) or
-                        str(row.get('observator', '')) != str(orig_row.get('observator', '')) or
-                        str(row.get('bane', '')) != str(orig_row.get('bane', '')) or
-                        str(row.get('tid', '')) != str(orig_row.get('tid', '')) or
-                        bool(row.get('laast', False)) != bool(orig_row.get('laast', False))
-                )
+                    har_endring = (
+                            str(row.get('dommer_1', '')) != str(orig_row.get('dommer_1', '')) or
+                            str(row.get('dommer_2', '')) != str(orig_row.get('dommer_2', '')) or
+                            str(row.get('observator', '')) != str(orig_row.get('observator', '')) or
+                            str(row.get('bane', '')) != str(orig_row.get('bane', '')) or
+                            str(row.get('tid', '')) != str(orig_row.get('tid', '')) or
+                            bool(row.get('laast', False)) != bool(orig_row.get('laast', False)) or
+                            bool(row.get('krever_ekstra', False)) != bool(orig_row.get('krever_ekstra', False)) or
+                            str(row.get('krevende_merknad', '')).strip() != str(orig_row.get('krevende_merknad', '')).strip()
+                    )
 
-                if har_endring:
-                    c.execute('''UPDATE kamper
-                                 SET dommer_1=%s,
-                                     dommer_2=%s,
-                                     observator=%s,
-                                     bane=%s,
-                                     tid=%s,
-                                     laast=%s
-                                 WHERE kampnr = %s''',
-                              (str(row.get('dommer_1', '')), str(row.get('dommer_2', '')),
-                               str(row.get('observator', '')),
-                               str(row.get('bane', '')), str(row.get('tid', '')), bool(row.get('laast', False)),
-                               str(row['kampnr'])))
-                    endret_antall += 1
+                    if har_endring:
+                        c.execute('''UPDATE kamper
+                                     SET dommer_1=%s,
+                                         dommer_2=%s,
+                                         observator=%s,
+                                         bane=%s,
+                                         tid=%s,
+                                         laast=%s,
+                                         krever_ekstra=%s,
+                                         krevende_merknad=%s
+                                     WHERE kampnr = %s''',
+                                  (str(row.get('dommer_1', '')), str(row.get('dommer_2', '')),
+                                   str(row.get('observator', '')),
+                                   str(row.get('bane', '')), str(row.get('tid', '')), bool(row.get('laast', False)),
+                                   bool(row.get('krever_ekstra', False)), str(row.get('krevende_merknad', '')).strip(),
+                                   str(row['kampnr'])))
+                        endret_antall += 1
 
             if endret_antall > 0:
                 st.success(f"Oppdatert {endret_antall} kamp(er)!")
@@ -1381,8 +1690,9 @@ if not view_df.empty:
 
     with col_clear:
         if st.button("Fjern 'Ny/Endret'-varsler", type="secondary"):
-            for kampnr in view_df['kampnr']:
-                c.execute("UPDATE kamper SET status='' WHERE kampnr=%s", (kampnr,))
+            with conn.cursor() as c:
+                for kampnr in view_df['kampnr']:
+                    c.execute("UPDATE kamper SET status='' WHERE kampnr=%s", (kampnr,))
             st.cache_data.clear()
             st.rerun()
 
