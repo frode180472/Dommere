@@ -290,5 +290,5 @@ def oppstart_databasesynk():
     c_conn = get_db_connection()
     init_db(c_conn)
     df_temp = load_data(c_conn)
-    sync_referees_to_db(df_temp, c_conn, 'dommere.xlsx')
+    sync_referees_to_db(df_temp, c_conn, 'old/dommere.xlsx')
     return True
