@@ -22,8 +22,13 @@ inject_custom_css()
 # ==========================================
 # 2. DATABASE INITIALISERING & SYNK
 # ==========================================
+@st.cache_resource
+def init_app_once():
+    oppstart_databasesynk()
+    return True
+
+init_app_once()
 conn = get_db_connection()
-oppstart_databasesynk()
 df_all = load_data(conn)
 
 turnering_liste = []
