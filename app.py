@@ -14,7 +14,8 @@ from views.beramming_view import render_beramming_view
 st.set_page_config(
     page_title="Dommerberamming Freidig Håndball",
     page_icon="FreidigCrest.avif",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="auto"
 )
 
 inject_custom_css()
