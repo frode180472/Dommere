@@ -4,6 +4,18 @@ import streamlit as st
 def inject_custom_css():
     st.markdown("""
     <style>
+        /* Bruk mer av skjermbredden og reduser padding */
+        .block-container {
+            padding-top: 1.5rem !important;
+            padding-bottom: 1rem !important;
+            padding-left: 1rem !important;
+            padding-right: 1rem !important;
+            max-width: 100% !important;
+        }
+        header[data-testid="stHeader"] {
+            height: 2.5rem;
+        }
+
         /* Bakgrunn og generell tekst */
         .stApp { background: linear-gradient(135deg, #fdfbfb 0%, #f4f4f4 100%); }
         h1, h2, h3, h4, h5, h6 { color: #1f1f1f !important; font-family: sans-serif; letter-spacing: -0.5px; }
@@ -11,7 +23,7 @@ def inject_custom_css():
         /* Hovedtittel (Freidig-rød) */
         .main-title { 
             text-align: left; 
-            font-size: 3rem; 
+            font-size: 2.2rem; 
             font-weight: 800; 
             background: linear-gradient(90deg, #b81b24, #d32f2f);
             -webkit-background-clip: text;
@@ -25,7 +37,7 @@ def inject_custom_css():
             background: #ffcc00; /* Freidig-gul */
             width: 100%;
             margin-top: 5px;
-            margin-bottom: 25px;
+            margin-bottom: 12px;
             border-radius: 2px;
         }
 
