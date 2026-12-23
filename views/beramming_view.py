@@ -247,10 +247,14 @@ def render_beramming_view(conn, df_all, user_role):
 
         with col_export:
             if user_role == "admin":
-                buffer = io.BytesIO()
-                with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-                    df_all.to_excel(writer, index=False, sheet_name='Kamper')
-                st.download_button(label="⬇️ Eksporter hele databasen til Excel", data=buffer.getvalue(),
+                @st.cache_data(show_spinner=False)
+                def _lag_excel_eksport(df):
+                    buf = io.BytesIO()
+                    with pd.ExcelWriter(buf, engine='openpyxl') as writer:
+                        df.to_excel(writer, index=False, sheet_name='Kamper')
+                    return buf.getvalue()
+
+                st.download_button(label="⬇️ Eksporter hele databasen til Excel", data=_lag_excel_eksport(df_all),
                                    file_name=f"dommeroppsett_eksport_{date.today().strftime('%Y%m%d')}.xlsx",
                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                    type="secondary")
